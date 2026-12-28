@@ -121,6 +121,32 @@ then `node test/rules/seed-dev.mjs` and serve the site on `localhost`. The page
 talks to the emulators on localhost; seed users sign in with email and password
 `password` from the browser console (there is no password UI in the page).
 
+## Listen together (`/listen`)
+An unlisted page (robots noindex) where many phones play uploaded songs in step.
+Anyone approved in the planner creates a room; anyone with its link joins without a
+login (anonymous sign-in); adding songs needs Google sign-in. Rooms last 24 hours.
+
+How it stays in step: each phone measures its distance from Firestore's server time
+(`js/listen/clock.js`), schedules the song for one shared moment, and bends its speed
+by at most 0.1 percent when it drifts (`js/listen/player.js`). Bluetooth delay cannot
+be measured by a web page, so each phone has a Timing slider.
+
+One-time setup, after the project is on the Blaze plan:
+1. Firebase console, Storage, Get started: create the default bucket in
+   `us-central1`, `us-east1` or `us-west1` (only these have a free allowance). Set a
+   budget alert; it warns but does not cap spending.
+2. With `gcloud` signed in as the project owner:
+   ```
+   B=gs://sunnyandtrupti.firebasestorage.app
+   gcloud storage buckets update $B --project sunnyandtrupti --cors-file=cors.json --lifecycle-file=lifecycle.json --clear-soft-delete
+   ```
+   Browsers cannot download songs without the CORS file. The lifecycle rule deletes
+   songs after a day, and clearing soft delete makes deletion final.
+3. `npx firebase deploy --only firestore,storage,auth --project sunnyandtrupti`.
+   If asked to let Storage rules read Firestore, say yes: the song limits depend on it.
+
+Local development: start the emulators with `--only firestore,auth,storage`.
+
 ## Deploy
 Static site, no build step. Push to `main`; GitHub Pages serves it at the domain
 in `CNAME`. After changing a page's OG image or meta, a previously shared link

@@ -1,9 +1,11 @@
 // Shared clock: how far this phone is from Firebase's server time.
 import { pickOffset } from './sync-core.js';
 
-const KEEP = 40;
+// Phone clocks drift, so only the last few minutes count: 12 samples, 4 a minute.
+const KEEP = 12;
 const JOIN_SAMPLES = 12;
-const EVERY_MS = 30000;
+const BURST = 4;
+const EVERY_MS = 60000;
 
 // ping() resolves to {t0, server, t1}: this phone's clock before and after the
 // write, and the server's stamp on it. A failed ping is simply not a sample.
@@ -21,7 +23,10 @@ export function createClock({ ping, wait = (ms) => new Promise((r) => setTimeout
     async start() {
       running = true;
       for (let i = 0; running && i < JOIN_SAMPLES; i++) await sample();
-      while (running) { await wait(EVERY_MS); if (running) await sample(); }
+      while (running) {
+        await wait(EVERY_MS);
+        for (let i = 0; running && i < BURST; i++) await sample();
+      }
     },
     stop() { running = false; },
     offset: () => pickOffset(samples),
@@ -29,10 +34,11 @@ export function createClock({ ping, wait = (ms) => new Promise((r) => setTimeout
   };
 }
 
+// uid is a function: signing in to add songs changes it mid-session.
 // The write is stamped at commit; reading it back afterwards is not timed.
-export function firestorePing({ db, fs, uid, now = () => performance.now() }) {
-  const ref = fs.doc(db, `listen_clock/${uid}`);
+export function firestorePing({ db, fs, uid, device, now = () => performance.now() }) {
   return async () => {
+    const ref = fs.doc(db, `listen_clock/${uid()}/phones/${device}`);
     const batch = fs.writeBatch(db);
     batch.set(ref, { at: fs.serverTimestamp(), expiresAt: fs.Timestamp.fromMillis(Date.now() + 86400000) });
     const t0 = now();

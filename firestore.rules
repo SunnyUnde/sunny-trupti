@@ -212,13 +212,101 @@ service cloud.firestore {
     }
 
     // ===== LISTEN =====
-    // listen_clock/{uid}: a phone stamps its own record to read the server time.
-    match /listen_clock/{uid} {
+    // A phone stamps its own record to read the server time. One per device, so
+    // the same person on two phones never reads the other phone's stamp.
+    match /listen_clock/{uid}/phones/{device} {
       allow get: if isSelf(uid);
       allow create, update: if isSelf(uid)
         && request.resource.data.keys().hasOnly(['at', 'expiresAt'])
         && request.resource.data.at == request.time
         && request.resource.data.expiresAt is timestamp;
+    }
+
+    // rooms/{roomId}: the unguessable id is the key, so rooms are never listed.
+    match /rooms/{roomId} {
+      function roomPath() {
+        return /databases/$(database)/documents/rooms/$(roomId);
+      }
+      function songPath(songId) {
+        return /databases/$(database)/documents/rooms/$(roomId)/songs/$(songId);
+      }
+      function isGoogle() {
+        return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'google.com';
+      }
+      function newRoom(d) {
+        return roomId.matches('^[A-Za-z0-9]{20,40}$')
+          && d.keys().hasOnly(['name', 'createdBy', 'createdAt', 'expiresAt', 'songsAdded', 'lastSong', 'solo', 'playback'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+          && d.createdBy == request.auth.uid
+          && d.createdAt == request.time
+          && d.expiresAt > request.time
+          && d.expiresAt < request.time + duration.value(25, 'h')
+          && d.songsAdded == 0 && d.lastSong == null && d.solo == null && d.playback == null;
+      }
+      function shortString(v) {
+        return v is string && v.size() <= 64;
+      }
+      // rev rises by exactly one, so two people pressing Next cannot skip two songs.
+      function validPlayback(p, old) {
+        return p.keys().hasOnly(['songId', 'status', 'startAt', 'position', 'by', 'rev'])
+          && (p.songId == null || shortString(p.songId))
+          && p.status in ['playing', 'paused']
+          && p.startAt is number
+          && p.position is number && p.position >= 0
+          && shortString(p.by)
+          && p.rev == (old == null ? 1 : old.rev + 1);
+      }
+      function validControl(d, o) {
+        let touched = d.diff(o).affectedKeys();
+        return touched.hasOnly(['playback', 'solo'])
+          && (!touched.hasAny(['playback']) || validPlayback(d.playback, o.playback))
+          && (d.solo == null || shortString(d.solo));
+      }
+      // songsAdded never falls, so removing songs cannot free up storage twice.
+      function validAdd(d, o) {
+        return isGoogle()
+          && d.diff(o).affectedKeys().hasOnly(['songsAdded', 'lastSong'])
+          && d.songsAdded == o.songsAdded + 1
+          && d.songsAdded <= 50
+          && d.lastSong is string
+          && !exists(songPath(d.lastSong))
+          && existsAfter(songPath(d.lastSong));
+      }
+
+      allow get: if isSignedIn() && resource.data.expiresAt > request.time;
+      allow create: if isMember() && newRoom(request.resource.data);
+      allow update: if isSignedIn() && resource.data.expiresAt > request.time
+        && (validControl(request.resource.data, resource.data)
+          || validAdd(request.resource.data, resource.data));
+      allow delete: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+
+      match /songs/{songId} {
+        function newSong(d) {
+          let room = getAfter(roomPath()).data;
+          return d.keys().hasOnly(['title', 'by', 'bytes', 'seconds', 'type', 'order', 'ready', 'addedAt', 'expiresAt'])
+            && room.lastSong == songId
+            && room.songsAdded == get(roomPath()).data.songsAdded + 1
+            && room.expiresAt > request.time
+            && d.title is string && d.title.size() > 0 && d.title.size() <= 200
+            && d.by == request.auth.uid
+            && d.bytes is int && d.bytes > 0 && d.bytes <= 20 * 1024 * 1024
+            && d.seconds is number && d.seconds > 0 && d.seconds <= 600
+            && d.type in ['audio/mpeg', 'audio/mp4', 'audio/wav']
+            && d.order == room.songsAdded
+            && d.ready == false
+            && d.addedAt == request.time
+            && d.expiresAt == room.expiresAt;
+        }
+
+        allow read: if isSignedIn() && get(roomPath()).data.expiresAt > request.time;
+        allow create: if isGoogle() && newSong(request.resource.data);
+        allow update: if isSignedIn() && resource.data.by == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ready'])
+          && request.resource.data.ready == true;
+        allow delete: if isSignedIn()
+          && (resource.data.by == request.auth.uid
+            || get(roomPath()).data.createdBy == request.auth.uid);
+      }
     }
 
     // ===== REGISTRY =====

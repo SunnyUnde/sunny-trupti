@@ -20,7 +20,7 @@ $('start').onclick = async () => {
   try {
     await auth.authStateReady();
     const user = auth.currentUser || (await authFns.signInAnonymously(auth)).user;
-    const clock = createClock({ ping: firestorePing({ db, fs, uid: user.uid }) });
+    const clock = createClock({ ping: firestorePing({ db, fs, uid: () => user.uid, device: Math.random().toString(36).slice(2) }) });
     const audio = createAudioClock(ctx);
     window.listenTest = { clock, audio, ctx, ticks: 0 };
     clock.start();

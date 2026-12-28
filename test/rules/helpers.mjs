@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import * as firestore from 'firebase/firestore';
 
@@ -27,7 +28,8 @@ export const npmFs = {
 
 export function setupEnv() {
   return initializeTestEnvironment({
-    projectId: 'demo-wedding',
+    // Test files run in parallel and clear their data, so each gets its own project.
+    projectId: `demo-${basename(process.argv[1], '.test.mjs')}`,
     firestore: { rules, host: '127.0.0.1', port: 8080 },
   });
 }
