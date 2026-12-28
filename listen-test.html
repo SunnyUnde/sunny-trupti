@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="mr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Sync test</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/planner.css">
+  <script src="js/i18n.js" defer></script>
+  <script type="module" src="js/listen/click-test.js"></script>
+</head>
+<body class="planner">
+  <header class="pl-header">
+    <div class="pl-names"><h1 data-en="Sync test" data-mr="सिंक चाचणी">Sync test</h1></div>
+    <div class="lang-switch" role="group" aria-label="Language / भाषा">
+      <button type="button" data-lang-btn="mr">मराठी</button>
+      <button type="button" data-lang-btn="en">English</button>
+    </div>
+  </header>
+  <main class="pl-main"><section class="gate">
+    <p class="gate-msg" data-en="Open this page on every phone, put them side by side, and tap Start on each. They should sound like one tick." data-mr="हे पान प्रत्येक फोनवर उघडा, फोन शेजारी ठेवा आणि प्रत्येकावर सुरू करा दाबा. सगळ्यांचा आवाज एकाच टिकसारखा यायला हवा.">Open this page on every phone, put them side by side, and tap Start on each. They should sound like one tick.</p>
+    <button type="button" class="btn-main" id="start" data-en="Start" data-mr="सुरू करा">Start</button>
+    <p class="gate-note" id="status" role="status"></p>
+    <label for="nudge" data-en="Timing on this phone. Ticks too late? Move left. Too early? Move right." data-mr="या फोनची वेळ. टिक उशिरा येते? डावीकडे सरकवा. लवकर येते? उजवीकडे सरकवा.">Timing on this phone. Ticks too late? Move left. Too early? Move right.</label>
+    <input type="range" id="nudge" min="-400" max="400" step="5" style="width:100%;min-height:48px">
+    <p id="nudge-text"></p>
+    <p class="gate-note" data-en="Keep the screen on. On iPhone, turn silent mode off." data-mr="स्क्रीन चालू ठेवा. iPhone वर सायलेंट मोड बंद करा.">Keep the screen on. On iPhone, turn silent mode off.</p>
+  </section></main>
+</body>
+</html>

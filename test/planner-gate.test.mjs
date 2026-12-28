@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { gateState, gateBody } = await import('../js/planner/planner-gate.js');
+const { gateState, gateBody, googleUser } = await import('../js/planner/planner-gate.js');
 
 const CHROME = 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile Safari/537.36';
 const WA = 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 Instagram 300.0';
@@ -55,4 +55,10 @@ test('request payload sends the display name as is, empty when absent', () => {
     { email: 'a@b.c', name: 'Aai', photoURL: 'https://x/y.png' });
   assert.equal(requestPayload({ email: 'a@b.c', displayName: null, photoURL: null }).name, '');
   assert.equal(requestPayload({ email: 'a@b.c', photoURL: 'javascript:1' }).photoURL, null);
+});
+
+test('an anonymous /listen session counts as signed out', () => {
+  assert.equal(googleUser({ uid: 'g1', isAnonymous: true }), null);
+  assert.equal(googleUser(null), null);
+  assert.equal(googleUser(user), user);
 });

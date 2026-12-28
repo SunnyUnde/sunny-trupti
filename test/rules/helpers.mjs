@@ -59,6 +59,8 @@ async function seedMember(env, uid, role, side) {
 }
 
 export const asAnon = (env) => env.unauthenticatedContext().firestore();
+export const asAnonymous = (env, uid) =>
+  env.authenticatedContext(uid, { firebase: { sign_in_provider: 'anonymous' } }).firestore();
 export const asGuest = (env, uid) => authed(env, uid);
 export async function asOwner(env, uid, side = 'groom') {
   await seedMember(env, uid, 'owner', side);

@@ -55,6 +55,7 @@ export const fs = {
 
 export const authFns = {
   GoogleAuthProvider: authMod.GoogleAuthProvider,
+  signInAnonymously: authMod.signInAnonymously,
   signInWithPopup: authMod.signInWithPopup,
   signInWithRedirect: authMod.signInWithRedirect,
   getRedirectResult: authMod.getRedirectResult,

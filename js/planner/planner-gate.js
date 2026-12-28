@@ -2,6 +2,9 @@
 import { isInAppBrowser } from './planner-core.js';
 import { HELP_WHATSAPP } from './planner-config.js';
 
+// A guest session from /listen is anonymous: here it counts as signed out.
+export const googleUser = (user) => (user && !user.isAnonymous ? user : null);
+
 export function gateState({ ua, user, member, request }) {
   if (isInAppBrowser(ua)) return 'in_app_browser';
   if (!user) return 'signed_out';
@@ -170,7 +173,8 @@ export function mountGate(root, { auth, authFns, data, onState = () => {}, ua = 
 
   authFns.getRedirectResult(auth).catch(fail);
 
-  authFns.onAuthStateChanged(auth, (user) => {
+  authFns.onAuthStateChanged(auth, (current) => {
+    const user = googleUser(current);
     stop.forEach((f) => f());
     stop = [];
     Object.assign(s, { user, member: null, request: null, ready: false, sent: false, authKnown: true });

@@ -211,6 +211,16 @@ service cloud.firestore {
       allow read, write: if isEditor();
     }
 
+    // ===== LISTEN =====
+    // listen_clock/{uid}: a phone stamps its own record to read the server time.
+    match /listen_clock/{uid} {
+      allow get: if isSelf(uid);
+      allow create, update: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['at', 'expiresAt'])
+        && request.resource.data.at == request.time
+        && request.resource.data.expiresAt is timestamp;
+    }
+
     // ===== REGISTRY =====
     match /registry/{rest=**} { allow read, write: if false; }
     // ===== END REGISTRY =====
