@@ -217,9 +217,8 @@ service cloud.firestore {
     match /listen_clock/{uid}/phones/{device} {
       allow get: if isSelf(uid);
       allow create, update: if isSelf(uid)
-        && request.resource.data.keys().hasOnly(['at', 'expiresAt'])
-        && request.resource.data.at == request.time
-        && request.resource.data.expiresAt is timestamp;
+        && request.resource.data.keys().hasOnly(['at'])
+        && request.resource.data.at == request.time;
     }
 
     // rooms/{roomId}: the unguessable id is the key, so rooms are never listed.
@@ -262,7 +261,7 @@ service cloud.firestore {
           && (!touched.hasAny(['playback']) || validPlayback(d.playback, o.playback))
           && (d.solo == null || shortString(d.solo));
       }
-      // songsAdded never falls, so removing songs cannot free up storage twice.
+      // songsAdded never falls: it also numbers the songs, so order stays unique.
       function validAdd(d, o) {
         return isGoogle()
           && d.diff(o).affectedKeys().hasOnly(['songsAdded', 'lastSong'])
@@ -283,29 +282,39 @@ service cloud.firestore {
       match /songs/{songId} {
         function newSong(d) {
           let room = getAfter(roomPath()).data;
-          return d.keys().hasOnly(['title', 'by', 'bytes', 'seconds', 'type', 'order', 'ready', 'addedAt', 'expiresAt'])
+          return d.keys().hasOnly(['title', 'by', 'device', 'bytes', 'seconds', 'order', 'addedAt'])
             && room.lastSong == songId
             && room.songsAdded == get(roomPath()).data.songsAdded + 1
             && room.expiresAt > request.time
             && d.title is string && d.title.size() > 0 && d.title.size() <= 200
             && d.by == request.auth.uid
+            && shortString(d.device)
             && d.bytes is int && d.bytes > 0 && d.bytes <= 20 * 1024 * 1024
             && d.seconds is number && d.seconds > 0 && d.seconds <= 600
-            && d.type in ['audio/mpeg', 'audio/mp4', 'audio/wav']
             && d.order == room.songsAdded
-            && d.ready == false
-            && d.addedAt == request.time
-            && d.expiresAt == room.expiresAt;
+            && d.addedAt == request.time;
         }
 
         allow read: if isSignedIn() && get(roomPath()).data.expiresAt > request.time;
         allow create: if isGoogle() && newSong(request.resource.data);
-        allow update: if isSignedIn() && resource.data.by == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ready'])
-          && request.resource.data.ready == true;
         allow delete: if isSignedIn()
           && (resource.data.by == request.auth.uid
             || get(roomPath()).data.createdBy == request.auth.uid);
+      }
+
+      // signals: how two phones find each other. Read once, then deleted.
+      match /signals/{signalId} {
+        function roomIsLive() {
+          return isSignedIn() && get(roomPath()).data.expiresAt > request.time;
+        }
+        allow read, delete: if roomIsLive();
+        allow create: if roomIsLive()
+          && request.resource.data.keys().hasOnly(['to', 'from', 'kind', 'call', 'sdp'])
+          && shortString(request.resource.data.to)
+          && shortString(request.resource.data.from)
+          && request.resource.data.kind in ['offer', 'answer']
+          && shortString(request.resource.data.call)
+          && request.resource.data.sdp is string && request.resource.data.sdp.size() <= 20000;
       }
     }
 

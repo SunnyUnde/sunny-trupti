@@ -1,27 +1,17 @@
-import { readFileSync } from 'node:fs';
 import { test, before, beforeEach, after } from 'node:test';
-import assert from 'node:assert/strict';
-import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import {
-  doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, Timestamp,
+  doc, collection, query, where, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, Timestamp,
 } from 'firebase/firestore';
-import { ref, uploadBytes, getBytes, deleteObject, listAll } from 'firebase/storage';
+import { setupEnv } from './helpers.mjs';
 
-// Shares the emulator project: Storage rules can only read its own Firestore.
-const read = (f) => readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
 const ROOM = 'Room0123456789abcdefgh';
 const HOUR = 3600000;
 const at = (ms) => Timestamp.fromMillis(Date.now() + ms);
 let env;
 
-before(async () => {
-  env = await initializeTestEnvironment({
-    projectId: 'demo-wedding',
-    firestore: { rules: read('firestore.rules'), host: '127.0.0.1', port: 8080 },
-    storage: { rules: read('storage.rules'), host: '127.0.0.1', port: 9199 },
-  });
-});
-beforeEach(async () => { await env.clearFirestore(); await env.clearStorage(); });
+before(async () => { env = await setupEnv(); });
+beforeEach(async () => { await env.clearFirestore(); });
 after(async () => { await env.cleanup(); });
 
 const google = (uid) => env.authenticatedContext(uid, { email: `${uid}@example.com`, name: uid, firebase: { sign_in_provider: 'google.com' } });
@@ -35,21 +25,21 @@ const play = (rev, over = {}) => ({ songId: 's1', status: 'playing', startAt: 1,
 const seedRoom = (over) => admin((c) => setDoc(doc(c.firestore(), `rooms/${ROOM}`), room(over)));
 const seedMember = (uid) => admin((c) => setDoc(doc(c.firestore(), `members/${uid}`), { role: 'reader', side: null }));
 const seedSong = (over = {}) => admin((c) => setDoc(doc(c.firestore(), `rooms/${ROOM}/songs/s1`), {
-  title: 'Song', by: 'amy', bytes: 4, seconds: 60, type: 'audio/mpeg', order: 1, ready: false,
-  addedAt: serverTimestamp(), expiresAt: at(24 * HOUR), ...over,
+  title: 'Song', by: 'amy', bytes: 4, seconds: 60, device: 'd1', order: 1,
+  addedAt: serverTimestamp(), ...over,
 }));
 const roomRef = (ctx) => doc(ctx.firestore(), `rooms/${ROOM}`);
 
-function add(ctx, uid, { count = 1, song = {}, id = 's1', bump = {}, extra } = {}, expiresAt) {
+function add(ctx, uid, { count = 1, song = {}, id = 's1', bump = {}, extra } = {}) {
   const db = ctx.firestore();
   const b = writeBatch(db);
   b.set(doc(db, `rooms/${ROOM}/songs/${id}`), {
-    title: 'Song', by: uid, bytes: 4, seconds: 60, type: 'audio/mpeg', order: count, ready: false,
-    addedAt: serverTimestamp(), expiresAt, ...song,
+    title: 'Song', by: uid, bytes: 4, seconds: 60, device: 'd1', order: count,
+    addedAt: serverTimestamp(), ...song,
   });
   if (extra) b.set(doc(db, `rooms/${ROOM}/songs/${extra}`), {
-    title: 'Song', by: uid, bytes: 4, seconds: 60, type: 'audio/mpeg', order: count, ready: false,
-    addedAt: serverTimestamp(), expiresAt,
+    title: 'Song', by: uid, bytes: 4, seconds: 60, device: 'd1', order: count,
+    addedAt: serverTimestamp(),
   });
   b.update(doc(db, `rooms/${ROOM}`), { songsAdded: count, lastSong: id, ...bump });
   return b.commit();
@@ -107,81 +97,61 @@ test('anyone sets or clears the single speaker, but nothing else on the room', a
 });
 
 test('adding a song needs Google and one counted place each', async () => {
-  const expiresAt = at(24 * HOUR);
-  await seedRoom({ expiresAt });
+  await seedRoom();
   const amy = google('amy');
-  await assertFails(add(guest('g1'), 'g1', {}, expiresAt));
-  await assertFails(add(amy, 'bob', {}, expiresAt));
-  await assertFails(add(amy, 'amy', { bump: { songsAdded: 2 } }, expiresAt));
-  await assertFails(add(amy, 'amy', { extra: 's2' }, expiresAt));
-  await assertFails(add(amy, 'amy', { song: { bytes: 21 * 1024 * 1024 } }, expiresAt));
-  await assertFails(add(amy, 'amy', { song: { seconds: 601 } }, expiresAt));
-  await assertFails(add(amy, 'amy', { song: { type: 'text/html' } }, expiresAt));
-  await assertFails(add(amy, 'amy', { song: { ready: true } }, expiresAt));
-  await assertFails(add(amy, 'amy', {}, at(48 * HOUR)));
+  await assertFails(add(guest('g1'), 'g1', {}));
+  await assertFails(add(amy, 'bob', {}));
+  await assertFails(add(amy, 'amy', { bump: { songsAdded: 2 } }));
+  await assertFails(add(amy, 'amy', { extra: 's2' }));
+  await assertFails(add(amy, 'amy', { song: { bytes: 21 * 1024 * 1024 } }));
+  await assertFails(add(amy, 'amy', { song: { seconds: 601 } }));
+  await assertFails(add(amy, 'amy', { song: { device: 'x'.repeat(65) } }));
+  await assertFails(add(amy, 'amy', { song: { junk: 1 } }));
   await assertFails(updateDoc(roomRef(amy), { songsAdded: 1, lastSong: 's1' }));
-  await assertSucceeds(add(amy, 'amy', {}, expiresAt));
+  await assertSucceeds(add(amy, 'amy', {}));
   await assertSucceeds(deleteDoc(doc(amy.firestore(), `rooms/${ROOM}/songs/s1`)));
-  await assertFails(add(amy, 'amy', { count: 1, id: 's2' }, expiresAt));
-  await assertSucceeds(add(amy, 'amy', { count: 2, id: 's2' }, expiresAt));
+  await assertFails(add(amy, 'amy', { count: 1, id: 's2' }));
+  await assertSucceeds(add(amy, 'amy', { count: 2, id: 's2' }));
 });
 
 test('the 51st song is refused', async () => {
-  const expiresAt = at(24 * HOUR);
-  await seedRoom({ expiresAt, songsAdded: 49 });
-  await assertSucceeds(add(google('amy'), 'amy', { count: 50 }, expiresAt));
-  await assertFails(add(google('amy'), 'amy', { count: 51, id: 's2' }, expiresAt));
+  await seedRoom({ songsAdded: 49 });
+  await assertSucceeds(add(google('amy'), 'amy', { count: 50 }));
+  await assertFails(add(google('amy'), 'amy', { count: 51, id: 's2' }));
 });
 
-test('songs change only to ready, and leave by their adder or the creator', async () => {
+test('songs never change, and leave by their adder or the creator', async () => {
   await seedRoom();
   await seedSong();
   const song = (ctx) => doc(ctx.firestore(), `rooms/${ROOM}/songs/s1`);
-  await assertFails(updateDoc(song(google('bob')), { ready: true }));
-  await assertFails(updateDoc(song(google('amy')), { ready: true, bytes: 9 }));
-  await assertSucceeds(updateDoc(song(google('amy')), { ready: true }));
+  await assertFails(updateDoc(song(google('amy')), { title: 'Other' }));
   await assertFails(deleteDoc(song(google('bob'))));
   await assertSucceeds(deleteDoc(song(google('host'))));
+  await seedSong();
+  await assertSucceeds(deleteDoc(song(google('amy'))));
+});
+
+test('signals pass between phones in a live room only', async () => {
+  await seedRoom();
+  const sig = (ctx, id = 'x1') => doc(ctx.firestore(), `rooms/${ROOM}/signals/${id}`);
+  const offer = { to: 'd2', from: 'd1', kind: 'offer', call: 'c1', sdp: 'v=0' };
+  const g = guest('g1');
+  await assertSucceeds(setDoc(sig(g), offer));
+  await assertFails(setDoc(sig(g), { ...offer, sdp: 'v=1' }));
+  await assertFails(setDoc(sig(g, 'x2'), { ...offer, kind: 'shout' }));
+  await assertFails(setDoc(sig(g, 'x2'), { ...offer, junk: 1 }));
+  await assertFails(setDoc(sig(g, 'x2'), { ...offer, sdp: 'x'.repeat(20001) }));
+  await assertFails(setDoc(sig(env.unauthenticatedContext(), 'x2'), offer));
+  const mine = query(collection(guest('g2').firestore(), `rooms/${ROOM}/signals`), where('to', '==', 'd2'));
+  await assertSucceeds(getDocs(mine));
+  await assertSucceeds(deleteDoc(sig(guest('g2'))));
+  await seedRoom({ expiresAt: at(-1000) });
+  await assertFails(setDoc(sig(g, 'x3'), offer));
+  await assertFails(getDocs(mine));
 });
 
 test('only the creator closes a room', async () => {
   await seedRoom();
   await assertFails(deleteDoc(roomRef(google('amy'))));
   await assertSucceeds(deleteDoc(roomRef(google('host'))));
-});
-
-const FILE = `rooms/${ROOM}/amy/s1`;
-const mp3 = { contentType: 'audio/mpeg' };
-const four = new Uint8Array([1, 2, 3, 4]);
-
-test('a file must match its song record and is never overwritten', async () => {
-  await seedRoom();
-  const amy = ref(google('amy').storage(), FILE);
-  await assertFails(uploadBytes(amy, four, mp3));
-  await seedSong();
-  await assertFails(uploadBytes(amy, new Uint8Array(5), mp3));
-  await assertFails(uploadBytes(amy, four, { contentType: 'text/html' }));
-  await assertFails(uploadBytes(ref(google('bob').storage(), FILE), four, mp3));
-  await assertFails(uploadBytes(ref(google('amy').storage(), `rooms/${ROOM}/bob/s1`), four, mp3));
-  await assertFails(uploadBytes(ref(google('amy').storage(), 'elsewhere/x'), four, mp3));
-  await assertSucceeds(uploadBytes(amy, four, mp3));
-  await assertFails(uploadBytes(amy, four, mp3));
-});
-
-test('files are read by people in a live room and deleted by adder or creator', async () => {
-  await seedRoom();
-  await seedSong();
-  const put = () => admin((c) => uploadBytes(ref(c.storage(), FILE), four, mp3));
-  await put();
-  const g = guest('g1').storage();
-  assert.equal((await assertSucceeds(getBytes(ref(g, FILE)))).byteLength, 4);
-  await assertFails(getBytes(ref(env.unauthenticatedContext().storage(), FILE)));
-  await assertFails(listAll(ref(g, `rooms/${ROOM}`)));
-  await assertFails(deleteObject(ref(google('bob').storage(), FILE)));
-  await assertSucceeds(deleteObject(ref(google('host').storage(), FILE)));
-  await put();
-  await assertSucceeds(deleteObject(ref(google('amy').storage(), FILE)));
-  await put();
-  await seedRoom({ expiresAt: at(-1000) });
-  await assertFails(getBytes(ref(g, FILE)));
 });

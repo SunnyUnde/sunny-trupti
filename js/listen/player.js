@@ -1,5 +1,5 @@
 // Plays the room's song in step with the shared clock. Call tick() about 20 times a second.
-import { positionAt, driftAction, songAfter } from './sync-core.js';
+import { positionAt, driftAction, upcoming } from './sync-core.js';
 
 const DECODE_AHEAD_S = 30;   // decoded audio is about 23 MB a minute
 const CHECK_MS = 1000;
@@ -19,12 +19,14 @@ export function createPlayer({ ctx, audio, offset, download, onEnded, now = () =
     src = null; anchor = null; correcting = false;
   }
 
+  const waiting = (song) => { const f = cache.get(song.id)?.failedAt; return f != null && now() - f < RETRY_MS; };
+
   // Downloads, and decodes once wanted. Failures wait a moment and try again.
   function load(song, decode) {
     let c = cache.get(song.id);
     if (!c) cache.set(song.id, c = {});
     if (c.busy || c.buffer || (c.bytes && !decode)) return;
-    if (c.failedAt && now() - c.failedAt < RETRY_MS) return;
+    if (waiting(song)) return;
     c.busy = true;
     (async () => {
       try {
@@ -88,8 +90,9 @@ export function createPlayer({ ctx, audio, offset, download, onEnded, now = () =
       audio.sample();
       const song = songs.find((s) => s.id === playback?.songId);
       if (song) lastOrder = song.order;
-      const next = song && songAfter(songs, song.order);
-      for (const id of cache.keys()) if (id !== song?.id && id !== next?.id) cache.delete(id);
+      const ahead = song ? upcoming(songs, song.order) : [];
+      const wanted = new Set([song, ...ahead].map((s) => s?.id));
+      for (const id of cache.keys()) if (!wanted.has(id)) cache.delete(id);
       if (!playback?.songId) { stop(); return { state: 'idle', position: 0 }; }
       const off = offset();
       const position = off === null ? 0 : Math.max(0, positionAt(playback, now() + off));
@@ -102,7 +105,14 @@ export function createPlayer({ ctx, audio, offset, download, onEnded, now = () =
       if (!song) return { state: 'loading', ...at };
       load(song, true);
       const mine = cache.get(song.id);
-      if (next && mine.buffer) load(next, song.seconds - position < DECODE_AHEAD_S);
+      if (mine.buffer) {
+        if (ahead[0] && song.seconds - position < DECODE_AHEAD_S) load(ahead[0], true);
+        // One at a time, nearest first, so copies do not crowd each other.
+        const missing = ahead.filter((s) => !cache.get(s.id)?.bytes && !cache.get(s.id)?.buffer);
+        if (missing[0] && !missing.some((s) => cache.get(s.id)?.busy)) {
+          load(missing.find((s) => !waiting(s)) ?? missing[0], false);
+        }
+      }
       if (playback.status === 'paused') { stop(); return { state: 'paused', ...at }; }
       if (ctx.state !== 'running') { stop(); return { state: 'blocked', ...at }; }
       if (off === null || !audio.ready()) return { state: 'clock', ...at };

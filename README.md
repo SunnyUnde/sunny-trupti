@@ -131,21 +131,19 @@ How it stays in step: each phone measures its distance from Firestore's server t
 by at most 0.1 percent when it drifts (`js/listen/player.js`). Bluetooth delay cannot
 be measured by a web page, so each phone has a Timing slider.
 
-One-time setup, after the project is on the Blaze plan:
-1. Firebase console, Storage, Get started: create the default bucket in
-   `us-central1`, `us-east1` or `us-west1` (only these have a free allowance). Set a
-   budget alert; it warns but does not cap spending.
-2. With `gcloud` signed in as the project owner:
-   ```
-   B=gs://sunnyandtrupti.firebasestorage.app
-   gcloud storage buckets update $B --project sunnyandtrupti --cors-file=cors.json --lifecycle-file=lifecycle.json --clear-soft-delete
-   ```
-   Browsers cannot download songs without the CORS file. The lifecycle rule deletes
-   songs after a day, and clearing soft delete makes deletion final.
-3. `npx firebase deploy --only firestore,storage,auth --project sunnyandtrupti`.
-   If asked to let Storage rules read Firestore, say yes: the song limits depend on it.
+Songs are never uploaded. They stay on the phone that added them and are copied
+straight to the others over WebRTC (`js/listen/peers.js`); Firestore only introduces
+the phones to each other. So there is no Storage bucket and no billing plan, but:
+- the phone that added a song must keep the page open until the others have copied it
+  (each phone copies the current song and the next five);
+- some venue and guest Wi-Fi stops phones talking to each other. A hotspot often helps;
+- phones on different networks may or may not connect.
 
-Local development: start the emulators with `--only firestore,auth,storage`.
+Closing a room deletes its records. An abandoned room becomes unreadable after 24
+hours, but its small records stay until deleted in the Firebase console.
+
+Setup: `npx firebase deploy --only firestore:rules,auth --project sunnyandtrupti`.
+Local development: the same emulators as the planner.
 
 ## Deploy
 Static site, no build step. Push to `main`; GitHub Pages serves it at the domain

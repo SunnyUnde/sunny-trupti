@@ -35,7 +35,6 @@ test('firestorePing times only the write', async () => {
     doc: (db, p) => p,
     writeBatch: () => ({ set: (p) => assert.equal(p, 'listen_clock/u1/phones/d1'), commit: async () => {} }),
     serverTimestamp: () => 'now',
-    Timestamp: { fromMillis: (m) => m },
     getDoc: async () => ({ data: () => ({ at: { toMillis: () => 777 } }) }),
   };
   assert.deepEqual(await firestorePing({ fs, uid: () => 'u1', device: 'd1', now: () => times.shift() })(), { t0: 10, server: 777, t1: 30 });
@@ -73,22 +72,21 @@ test('driftAction: leave, bend, or restart', () => {
   assert.equal(core.driftAction(-151, false).kind, 'restart');
 });
 
-test('the queue skips unready songs and survives a removed current song', () => {
-  const songs = [{ id: 'c', order: 4, ready: true }, { id: 'a', order: 1, ready: true }, { id: 'b', order: 3, ready: false }];
-  assert.equal(core.firstSong(songs).id, 'a');
-  assert.equal(core.songAfter(songs, 1).id, 'c');
-  assert.equal(core.songAfter(songs, 2).id, 'c');
-  assert.equal(core.songAfter(songs, 4), null);
+test('the queue goes by order and survives a removed current song', () => {
+  const songs = [1, 3, 4, 5, 6, 7, 8].map((order) => ({ id: `s${order}`, order }));
+  assert.equal(core.firstSong(songs).id, 's1');
+  assert.equal(core.songAfter(songs, 2).id, 's3');
+  assert.equal(core.songAfter(songs, 8), null);
   assert.equal(core.firstSong([]), null);
+  assert.deepEqual(core.upcoming(songs, 1).map((s) => s.order), [3, 4, 5, 6, 7]);
 });
 
-test('checkFile, fileType and songTitle', () => {
+test('checkFile and songTitle', () => {
   assert.equal(core.checkFile({ name: 'a.MP3', size: 5 }), null);
   assert.equal(core.checkFile({ name: 'a.flac', size: 5 }), 'type');
   assert.equal(core.checkFile({ name: 'mp3', size: 5 }), 'type');
   assert.equal(core.checkFile({ name: 'a.wav', size: 0 }), 'broken');
   assert.equal(core.checkFile({ name: 'a.m4a', size: core.MAX_BYTES + 1 }), 'size');
-  assert.equal(core.fileType('x.m4a'), 'audio/mp4');
   assert.equal(core.songTitle('Zingaat_(DJ).v2.mp3'), 'Zingaat (DJ).v2');
   assert.equal(core.songTitle('.mp3'), 'Song');
 });
@@ -103,7 +101,7 @@ test('clockText, randomId and roomFromUrl', () => {
 });
 
 // A stand-in for Web Audio: ctx time equals phone time, sources record their start.
-function rig({ songs, seconds = 100 } = {}) {
+function rig({ songs, seconds = 100, fails = [] } = {}) {
   let t = 100000;
   const started = [], ended = [];
   const ctx = {
@@ -120,10 +118,10 @@ function rig({ songs, seconds = 100 } = {}) {
   const downloads = [];
   const player = createPlayer({
     ctx, audio, offset: () => 5000, now: () => t,
-    download: async (s) => { downloads.push(s.id); return new ArrayBuffer(1); },
+    download: async (s) => { downloads.push(s.id); if (fails.includes(s.id)) throw new Error('unreachable'); return new ArrayBuffer(1); },
     onEnded: (p) => ended.push(p.rev),
   });
-  const list = songs ?? [{ id: 'a', order: 1, seconds, ready: true }, { id: 'b', order: 2, seconds, ready: true }];
+  const list = songs ?? [{ id: 'a', order: 1, seconds }, { id: 'b', order: 2, seconds }];
   const settle = async () => { for (let i = 0; i < 3; i++) { player.tick(); await new Promise((r) => setImmediate(r)); } };
   return { player, ctx, audio, list, started, ended, downloads, settle, go: (ms) => { t += ms; }, server: () => t + 5000 };
 }
@@ -214,15 +212,77 @@ test('setPlayback applies only to the revision it was based on', async () => {
   assert.deepEqual(writes[0].playback, { songId: 'a', by: 'd1', rev: 5 });
 });
 
-test('a failed upload removes its song record', async () => {
-  const log = [];
-  const fs = {
-    doc: (x, p) => p ?? { id: 's9' }, collection: () => ({}), serverTimestamp: () => 0,
-    runTransaction: (db, fn) => fn({ get: async () => ({ data: () => ({ songsAdded: 1 }) }), set: (p) => log.push(`set ${p}`), update() {} }),
-    writeBatch: () => ({ delete: (p) => log.push(`delete ${p}`), commit: async () => {} }),
-  };
-  const files = { upload: async () => { throw new Error('offline'); } };
-  const data = createListenData({ fs, files, uid: () => 'u', device: 'd' });
-  await assert.rejects(data.addSong('r', { title: 't', blob: { size: 1 }, type: 'x', seconds: 1 }, () => {}));
-  assert.deepEqual(log, ['set rooms/r/songs/s9', 'delete rooms/r/songs/s9']);
+test('a song that cannot be copied waits, and does not block the ones after it', async () => {
+  const list = [1, 2, 3].map((order) => ({ id: `s${order}`, order, seconds: 100 }));
+  const r = rig({ songs: list, fails: ['s2'] });
+  r.player.set(playing(r.server(), { songId: 's1' }), list);
+  await r.settle(); await r.settle();
+  assert.deepEqual(r.downloads, ['s1', 's2', 's3']);
+  r.go(5001); await r.settle();
+  assert.deepEqual(r.downloads, ['s1', 's2', 's3', 's2']);
+});
+
+const { createPeers } = await import('../js/listen/peers.js');
+
+// Two phones joined by a fake network: signals and channels are delivered at once.
+function network({ reachable = true } = {}) {
+  const boxes = {}, pcs = {};
+  let made = 0;
+  const later = (fn) => setImmediate(fn);
+  class Pc extends EventTarget {
+    constructor() { super(); this.id = `pc${made += 1}`; pcs[this.id] = this; this.signalingState = 'stable'; this.iceGatheringState = 'complete'; }
+    async createOffer() { return { type: 'offer', sdp: this.id }; }
+    async createAnswer() { return { type: 'answer', sdp: this.id }; }
+    async setLocalDescription(d) { this.localDescription = d; if (d.type === 'offer') this.signalingState = 'have-local-offer'; }
+    async setRemoteDescription(d) {
+      this.other = pcs[d.sdp];
+      if (d.type !== 'answer') return;
+      this.signalingState = 'stable';
+      this.connectionState = reachable ? 'connected' : 'failed';
+      later(() => this.dispatchEvent(new Event('connectionstatechange')));
+    }
+    createDataChannel(label) {
+      const mk = () => ({ label, readyState: 'open', bufferedAmount: 0,
+        send(d) { later(() => this.peer.onmessage?.({ data: d })); },
+        close() { this.readyState = 'closed'; this.peer.readyState = 'closed'; later(() => this.peer.onclose?.()); } });
+      const a = mk(), b = mk(); a.peer = b; b.peer = a;
+      if (this.other) later(() => this.other.dispatchEvent(Object.assign(new Event('datachannel'), { channel: b })));
+      return a;
+    }
+    close() { this.closed = true; }
+  }
+  const phone = (device) => createPeers({
+    device, newConnection: () => new Pc(), stallMs: 50,
+    signals: {
+      send: async (to, d) => boxes[to]?.({ from: device, ...d }),
+      watch: (cb) => { boxes[device] = cb; return () => { delete boxes[device]; }; },
+    },
+  });
+  return { phone, made: () => made };
+}
+const music = (n) => new Uint8Array(n).map((_, i) => i % 251);
+
+test('a song is copied whole from the phone that added it, over one connection', async () => {
+  const net = network();
+  const a = net.phone('a'), b = net.phone('b');
+  const big = music(2 * 1024 * 1024 + 7);
+  a.keep('s1', new Blob([big])); a.keep('s2', new Blob([music(5)]));
+  assert.deepEqual(new Uint8Array(await b.download({ id: 's1', device: 'a', bytes: big.length })), big);
+  assert.equal((await b.download({ id: 's2', device: 'a', bytes: 5 })).byteLength, 5);
+  assert.equal(net.made(), 2);
+  assert.equal((await a.download({ id: 's2', device: 'a', bytes: 5 })).byteLength, 5);
+  assert.equal(net.made(), 2);
+});
+
+test('missing, oversized, short and unreachable songs fail clearly', async () => {
+  const net = network();
+  const a = net.phone('a'), b = net.phone('b');
+  a.keep('s1', new Blob([music(10)]));
+  await assert.rejects(b.download({ id: 'gone', device: 'a', bytes: 10 }), /missing/);
+  await assert.rejects(b.download({ id: 's1', device: 'a', bytes: 9 }), /too large/);
+  await assert.rejects(b.download({ id: 's1', device: 'a', bytes: 11 }), /stalled/);
+  assert.equal((await b.download({ id: 's1', device: 'a', bytes: 10 })).byteLength, 10);
+  const far = network({ reachable: false });
+  far.phone('a');
+  await assert.rejects(far.phone('b').download({ id: 's1', device: 'a', bytes: 10 }), /unreachable/);
 });

@@ -1,11 +1,12 @@
-// Pure logic for /listen: timing maths, the queue, and upload limits.
+// Pure logic for /listen: timing maths, the queue, and song limits.
 const MIN_SAMPLES = 5;
 export const LEAD_MS = 1500;          // how far ahead a start is scheduled
 export const MAX_BYTES = 20 * 1024 * 1024;
 export const MAX_SECONDS = 600;
 export const MAX_SONGS = 50;
 export const ROOM_MS = 24 * 3600 * 1000;
-const TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav' };
+const AHEAD = 5;                      // songs copied early, in case a phone locks or leaves
+const TYPES = ['mp3', 'm4a', 'wav'];
 
 // samples: [{rtt, off}], off = server clock minus this phone's clock, in ms.
 // The fastest round trip has the least room for error, so it alone decides.
@@ -28,18 +29,17 @@ export function driftAction(err, correcting) {
   return { kind: 'ok', rate: 1 };
 }
 
-const playable = (songs) => songs.filter((s) => s.ready).sort((a, b) => a.order - b.order);
-export const firstSong = (songs) => playable(songs)[0] ?? null;
+// songs arrive sorted by order.
+export const firstSong = (songs) => songs[0] ?? null;
 // By order, not position: still right when the current song was just removed.
-export const songAfter = (songs, order) => playable(songs).find((s) => s.order > order) ?? null;
+export const songAfter = (songs, order) => songs.find((s) => s.order > order) ?? null;
+export const upcoming = (songs, order) => songs.filter((s) => s.order > order).slice(0, AHEAD);
 
-const ext = (name) => (/\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase();
-export const fileType = (name) => TYPES[ext(name)] ?? null;
 export const songTitle = (name) => name.replace(/\.[^.]+$/, '').replace(/_+/g, ' ').trim().slice(0, 200) || 'Song';
 
 // null when fine, otherwise the reason to show.
 export function checkFile({ name, size }) {
-  if (!fileType(name)) return 'type';
+  if (!TYPES.some((t) => name.toLowerCase().endsWith(`.${t}`))) return 'type';
   if (size === 0) return 'broken';
   if (size > MAX_BYTES) return 'size';
   return null;

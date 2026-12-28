@@ -7,28 +7,27 @@ let env;
 before(async () => { env = await setupEnv(); });
 beforeEach(async () => { await env.clearFirestore(); });
 after(async () => { await env.cleanup(); });
-const later = () => Timestamp.fromMillis(Date.now() + 86400000);
 
 test('a guest stamps and reads back only their own clock', async () => {
   const db = asAnonymous(env, 'g1');
   const mine = doc(db, 'listen_clock/g1/phones/d1');
-  await assertSucceeds(setDoc(mine, { at: serverTimestamp(), expiresAt: later() }));
-  await assertSucceeds(setDoc(mine, { at: serverTimestamp(), expiresAt: later() }));
+  await assertSucceeds(setDoc(mine, { at: serverTimestamp() }));
+  await assertSucceeds(setDoc(mine, { at: serverTimestamp() }));
   await assertSucceeds(getDoc(mine));
-  await assertFails(setDoc(doc(db, 'listen_clock/g2/phones/d1'), { at: serverTimestamp(), expiresAt: later() }));
+  await assertFails(setDoc(doc(db, 'listen_clock/g2/phones/d1'), { at: serverTimestamp() }));
   await assertFails(getDoc(doc(db, 'listen_clock/g2/phones/d1')));
   await assertFails(getDocs(collection(db, 'listen_clock/g1/phones')));
 });
 
 test('a clock record must be server time and nothing more', async () => {
   const mine = doc(asAnonymous(env, 'g1'), 'listen_clock/g1/phones/d1');
-  await assertFails(setDoc(mine, { at: Timestamp.fromMillis(0), expiresAt: later() }));
-  await assertFails(setDoc(mine, { at: serverTimestamp(), expiresAt: later(), junk: 'x' }));
-  await assertFails(setDoc(mine, { at: serverTimestamp() }));
+  await assertFails(setDoc(mine, { at: Timestamp.fromMillis(0) }));
+  await assertFails(setDoc(mine, { at: serverTimestamp(), junk: 'x' }));
+  await assertFails(setDoc(mine, {}));
 });
 
 test('signed out cannot use the clock', async () => {
-  await assertFails(setDoc(doc(asAnon(env), 'listen_clock/g1/phones/d1'), { at: serverTimestamp(), expiresAt: later() }));
+  await assertFails(setDoc(doc(asAnon(env), 'listen_clock/g1/phones/d1'), { at: serverTimestamp() }));
 });
 
 test('an anonymous guest gains nothing in the planner', async () => {

@@ -7,9 +7,9 @@ import { createClock, firestorePing } from './clock.js';
 import { createAudioClock } from './audio-clock.js';
 import { createPlayer } from './player.js';
 import { createListenData } from './listen-data.js';
-import { files } from './listen-files.js';
+import { createPeers } from './peers.js';
 import {
-  LEAD_MS, MAX_SECONDS, checkFile, fileType, songTitle, clockText, randomId, roomFromUrl, firstSong, songAfter,
+  LEAD_MS, MAX_SECONDS, checkFile, songTitle, clockText, randomId, roomFromUrl, firstSong, songAfter,
 } from './sync-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,12 +26,12 @@ const T = {
   join: ['Join and play', 'सामील व्हा आणि ऐका'],
   play: ['Play', 'वाजवा'], pause: ['Pause', 'थांबवा'],
   nothing: ['Nothing is playing.', 'काहीही वाजत नाही.'],
-  s_loading: ['Loading the song', 'गाणे लोड होत आहे'], s_clock: ['Matching clocks', 'वेळ जुळवत आहे'],
-  s_failed: ['This phone could not load the song. Trying again.', 'या फोनवर गाणे लोड झाले नाही. पुन्हा प्रयत्न करत आहे.'],
+  s_loading: ['Copying the song to this phone', 'गाणे या फोनवर येत आहे'], s_clock: ['Matching clocks', 'वेळ जुळवत आहे'],
+  s_failed: ['Cannot reach the phone that added this song. Check that both are on the same Wi-Fi and its page is open, or press Next.', 'हे गाणे जोडलेल्या फोनशी संपर्क होत नाही. दोन्ही फोन एकाच Wi-Fi वर आणि ते पान उघडे असल्याची खात्री करा, किंवा पुढचे दाबा.'],
   s_blocked: ['The sound stopped on this phone.', 'या फोनवरचा आवाज थांबला.'],
   s_paused: ['Paused', 'थांबवले आहे'], s_playing: ['', ''], s_idle: ['', ''],
   add: ['Add songs', 'गाणी जोडा'], addSignIn: ['Sign in to add songs', 'गाणी जोडण्यासाठी साइन इन करा'],
-  uploading: ['Uploading', 'अपलोड होत आहे'], remove: ['Remove', 'काढा'],
+  remove: ['Remove', 'काढा'],
   soundOn: ['Sound is on', 'आवाज चालू आहे'], soundOff: ['Sound is off', 'आवाज बंद आहे'],
   soloOn: ['Play only on this phone', 'फक्त या फोनवर वाजवा'], soloOff: ['Play on all phones', 'सगळ्या फोनवर वाजवा'],
   soloMine: ['Playing only on this phone.', 'फक्त या फोनवर वाजत आहे.'], soloOther: ['Playing only on another phone.', 'फक्त दुसऱ्या फोनवर वाजत आहे.'],
@@ -41,7 +41,7 @@ const T = {
   long: ['is longer than 10 minutes.', '10 मिनिटांपेक्षा मोठे आहे.'],
   broken: ['could not be read as music.', 'संगीत म्हणून वाचता आली नाही.'],
   full: ['The room already has its 50 songs.', 'खोलीत आधीच 50 गाणी झाली आहेत.'],
-  uploadFailed: ['could not be uploaded.', 'अपलोड झाली नाही.'],
+  addFailed: ['could not be added.', 'जोडता आली नाही.'],
 };
 function say(node, [en, mr]) {
   if (node.dataset.en === en) return;
@@ -54,7 +54,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // One id per open page, so one person on two phones is still two speakers.
 const device = randomId();
 const uid = () => auth.currentUser.uid;
-const data = createListenData({ db, fs, files, uid, device });
+const data = createListenData({ db, fs, uid, device });
 const link = roomFromUrl(location.search);
 
 async function signIn() {
@@ -121,6 +121,7 @@ async function enter(ctx) {
   let view = { state: 'idle', position: 0 };
   const audio = createAudioClock(ctx);
   const clock = createClock({ ping: firestorePing({ db, fs, uid, device }) });
+  const peers = createPeers({ signals: data.signals(link.id), device });
   const serverNow = () => performance.now() + clock.offset();
 
   const control = async (next) => {
@@ -133,7 +134,7 @@ async function enter(ctx) {
   };
 
   const player = createPlayer({
-    ctx, audio, offset: clock.offset, download: (s) => data.download(link.id, s),
+    ctx, audio, offset: clock.offset, download: peers.download,
     // Whoever pressed Play moves the room on; the others step in if that phone has gone.
     async onEnded(p) {
       if (p.by !== device) await wait(1000 + Math.random() * 2000);
@@ -144,7 +145,7 @@ async function enter(ctx) {
   function end() {
     if (ended) return;
     ended = true;
-    clock.stop(); clearInterval(timer); ctx.close(); stopWatching.forEach((f) => f());
+    clock.stop(); clearInterval(timer); ctx.close(); peers.close(); stopWatching.forEach((f) => f());
     $('room').hidden = true; $('gate').hidden = false; $('room-name').textContent = '';
     gate(T.gone);
   }
@@ -174,13 +175,13 @@ async function enter(ctx) {
     $('songs').replaceChildren(...songs.map((s) => {
       const li = document.createElement('li');
       const b = document.createElement('button');
-      b.type = 'button'; b.className = 'ls-song'; b.disabled = !s.ready;
+      b.type = 'button'; b.className = 'ls-song';
       b.textContent = s.title;
       b.setAttribute('aria-current', s.id === room.playback?.songId);
       b.onclick = () => clock.offset() !== null && playSong(s);
       const t = document.createElement('span');
       t.className = 'ls-time';
-      if (s.ready) t.textContent = clockText(s.seconds); else say(t, T.uploading);
+      t.textContent = clockText(s.seconds);
       li.append(b, t);
       if (s.by === uid() || room.createdBy === uid()) {
         const x = document.createElement('button');
@@ -191,6 +192,7 @@ async function enter(ctx) {
           try {
             if (s.id === room.playback?.songId) await goNext();
             await data.removeSong(link.id, s);
+            peers.forget(s.id);
           } catch (e) { x.disabled = false; oops(e); }
         };
         li.append(x);
@@ -256,18 +258,18 @@ async function enter(ctx) {
       const bad = (k) => toast(`${f.name} ${T[k][0]}`, `${f.name} ${T[k][1]}`);
       const reason = checkFile(f);
       if (reason) { bad(reason); continue; }
-      const progress = (x) => { $('add-state').textContent = `${f.name}: ${Math.round(x * 100)}%`; };
-      progress(0);
+      $('add-state').textContent = f.name;
       try {
         // Decoding here proves every phone gets real music, and gives the length.
         const seconds = await f.arrayBuffer().then((b) => ctx.decodeAudioData(b)).then((b) => b.duration, () => null);
         if (!seconds) { bad('broken'); continue; }
         if (seconds > MAX_SECONDS) { bad('long'); continue; }
-        await data.addSong(link.id, { title: songTitle(f.name), blob: f, type: fileType(f.name), seconds }, progress);
+        const id = await data.addSong(link.id, { title: songTitle(f.name), bytes: f.size, seconds });
+        peers.keep(id, f);
       } catch (e) {
         console.error(e);
         if (e.code === 'full') { toast(...T.full); break; }
-        bad('uploadFailed');
+        bad('addFailed');
       }
     }
     $('add-state').textContent = '';

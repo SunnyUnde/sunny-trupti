@@ -40,7 +40,7 @@ export function firestorePing({ db, fs, uid, device, now = () => performance.now
   return async () => {
     const ref = fs.doc(db, `listen_clock/${uid()}/phones/${device}`);
     const batch = fs.writeBatch(db);
-    batch.set(ref, { at: fs.serverTimestamp(), expiresAt: fs.Timestamp.fromMillis(Date.now() + 86400000) });
+    batch.set(ref, { at: fs.serverTimestamp() });
     const t0 = now();
     await batch.commit();
     const t1 = now();
